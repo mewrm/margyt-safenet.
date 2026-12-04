@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.text.Editable;
@@ -28,9 +29,9 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/** The bottom sheet of the plugin. Pages: main, restore list, which files to protect, options, "settings lost". */
+/** The bottom sheet of the plugin. Pages: main, restore list, file and exchange, which files to protect, options, "settings lost". */
 final class Panel {
-    static final int MAIN = 0, RESTORE = 1, FILES = 2, OPTIONS = 3, LOST = 4;
+    static final int MAIN = 0, RESTORE = 1, FILES = 2, OPTIONS = 3, LOST = 4, SHARE = 5;
 
     private interface Pick {
         void on(int index);
@@ -38,6 +39,10 @@ final class Panel {
 
     private interface Ok {
         boolean run();
+    }
+
+    private interface Flag {
+        void set(boolean on);
     }
 
     private static final int[] SWATCHES = {
@@ -56,6 +61,9 @@ final class Panel {
     private ScrollView scroll;
     private int scrollY;
     private String fileQuery = "";
+    private long cacheBytes = -1;
+    private String pendingText = "";
+    private TextView cacheLine;
     private LinearLayout fileList;
 
     private Backup.Info lostInfo;
@@ -116,6 +124,7 @@ final class Panel {
         else if (page == FILES) v = buildFiles();
         else if (page == OPTIONS) v = buildOptions();
         else if (page == LOST) v = buildLost();
+        else if (page == SHARE) v = buildShare();
         else v = buildMain();
         holder.addView(v, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         styleWindow();
@@ -253,118 +262,245 @@ final class Panel {
         if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(label, text));
     }
 
+    // ---- rows and switches -------------------------------------------------
+
+    private TextView glyph(String g, int size) {
+        TextView t = label(g, 18, look.accent, true);
+        t.setGravity(Gravity.CENTER);
+        t.setIncludeFontPadding(false);
+        t.setBackground(look.circle(Look.alpha(look.accent, 0x30), 0, 0));
+        t.setLayoutParams(new LinearLayout.LayoutParams(look.dp(size), look.dp(size)));
+        return t;
+    }
+
+    /** A row like in margy t: a round icon on the left, a title with a line below it, something on the right. */
+    private LinearLayout iconRow(String g, String title, String sub, View trailing, final Runnable click) {
+        LinearLayout row = new LinearLayout(a);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(look.dp(12), look.dp(10), look.dp(14), look.dp(10));
+        row.setBackground(look.box(look.card, look.rCard, true));
+        row.addView(glyph(g, 40));
+        LinearLayout mid = new LinearLayout(a);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        mid.addView(label(title, 15, look.text, true));
+        if (sub != null && sub.length() > 0) mid.addView(label(sub, 12, look.sub, false));
+        row.addView(mid, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, look.dp(12), 0, look.dp(8), 0));
+        ((LinearLayout.LayoutParams) mid.getLayoutParams()).weight = 1f;
+        if (trailing != null) row.addView(trailing);
+        if (click != null) {
+            row.setClickable(true);
+            row.setContentDescription(title);
+            row.setOnClickListener(SafeNet.click(click));
+        }
+        return row;
+    }
+
+    private View switchView(boolean on) {
+        FrameLayout track = new FrameLayout(a);
+        track.setBackground(look.box(on ? look.accent : look.chip, look.dp(13), !on));
+        View thumb = new View(a);
+        thumb.setBackground(look.circle(on ? look.onAccent : look.sub, 0, 0));
+        FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(look.dp(20), look.dp(20),
+                (on ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL);
+        tp.setMargins(look.dp(3), 0, look.dp(3), 0);
+        track.addView(thumb, tp);
+        track.setLayoutParams(new LinearLayout.LayoutParams(look.dp(46), look.dp(26)));
+        return track;
+    }
+
+    private void toggle(LinearLayout list, String g, String title, String sub, final boolean on, final Flag f) {
+        list.addView(iconRow(g, title, sub, switchView(on), new Runnable() {
+            @Override
+            public void run() {
+                f.set(!on);
+                rerender();
+            }
+        }), lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, look.dp(8)));
+    }
+
+    private void row(LinearLayout list, String g, String title, String sub, Runnable click) {
+        list.addView(iconRow(g, title, sub, label("›", 20, look.sub, false), click),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, look.dp(8)));
+    }
+
+    private TextView chip(String s) {
+        TextView t = label(s, 12, look.text, false);
+        t.setPadding(look.dp(10), look.dp(5), look.dp(10), look.dp(5));
+        t.setBackground(look.box(look.chip, look.rChip, true));
+        return t;
+    }
+
     // ---- main page ---------------------------------------------------------
 
     private View buildMain() {
-        LinearLayout col = page("Страховка", null);
-        TextView gear = button("Настройки", false, new Runnable() {
+        LinearLayout col = page("SafeNet", null);
+        ((LinearLayout) col.getChildAt(0)).addView(button("⚙", false, new Runnable() {
             @Override
             public void run() {
                 go(OPTIONS);
             }
-        });
-        ((LinearLayout) col.getChildAt(0)).addView(gear);
+        }));
         LinearLayout list = body(col);
 
         List<Backup.Info> all = backup.list();
         List<String> targets = backup.targets();
 
-        LinearLayout c1 = card();
-        if (all.isEmpty()) {
-            c1.addView(label("Копий пока нет", 16, look.text, true));
-            c1.addView(label("Первая появится сама через несколько секунд после запуска. Можно сделать сразу кнопкой ниже.", 13, look.sub, false));
+        // hero
+        LinearLayout hero = new LinearLayout(a);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(look.dp(16), look.dp(16), look.dp(16), look.dp(16));
+        hero.setBackground(look.box(Look.alpha(look.accent, 0x26), look.rCard, true));
+        boolean bad = owner.isDamaged();
+        String g = bad ? "!" : (all.isEmpty() ? "…" : "✓");
+        TextView icon = glyph(g, 52);
+        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        icon.setBackground(look.circle(look.accent, 0, 0));
+        icon.setTextColor(look.onAccent);
+        hero.addView(icon);
+        LinearLayout txt = new LinearLayout(a);
+        txt.setOrientation(LinearLayout.VERTICAL);
+        String head;
+        String sub;
+        if (bad) {
+            head = "Настройки сбросились";
+            sub = "Нажми «Восстановить», копия есть.";
+        } else if (all.isEmpty()) {
+            head = "Копий пока нет";
+            sub = targets.isEmpty() ? "Файлы margy t не найдены, открой «Что сохранять»." : "Первая появится сама через несколько секунд.";
         } else {
             Backup.Info last = all.get(0);
-            c1.addView(label("Последняя копия: " + Health.when(last.time), 16, look.text, true));
-            c1.addView(label(plural(last.files, "файл", "файла", "файлов") + " · " + plural(last.keys, "настройка", "настройки", "настроек")
-                    + " · копий всего " + all.size(), 13, look.sub, false));
+            head = "Всё под защитой";
+            sub = "Копия " + Health.when(last.time) + " · " + plural(last.keys, "значение", "значения", "значений");
         }
-        String prot = "Защищено файлов настроек: " + targets.size();
-        if (targets.isEmpty()) prot += ". Файлы margy t не найдены, открой «Что сохранять».";
-        c1.addView(label(prot, 13, look.sub, false), lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(4), 0, 0));
-        if (owner.isDamaged()) {
-            c1.addView(label("⚠ Похоже, настройки сбросились. Нажми «Восстановить».", 14, look.accent, true),
-                    lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(8), 0, 0));
-        }
-        list.addView(c1);
-        gap(list, 10);
+        txt.addView(label(head, 18, look.text, true));
+        txt.addView(label(sub, 13, look.sub, false));
+        hero.addView(txt, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, look.dp(14), 0, 0, 0));
+        ((LinearLayout.LayoutParams) txt.getLayoutParams()).weight = 1f;
+        list.addView(hero);
 
+        Flow chips = new Flow(a, look.dp(6), look.dp(6));
+        chips.addView(chip("копий: " + all.size()));
+        chips.addView(chip("файлов настроек: " + targets.size()));
+        if (store.fileTime() > 0) chips.addView(chip("файл в «Загрузках»: " + Health.when(store.fileTime())));
+        list.addView(chips, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(10), 0, look.dp(10)));
+
+        Flow f = new Flow(a, look.dp(8), look.dp(8));
+        f.addView(button("Сохранить сейчас", !bad, new Runnable() {
+            @Override
+            public void run() {
+                saveNow();
+            }
+        }));
+        f.addView(button("Восстановить", bad, new Runnable() {
+            @Override
+            public void run() {
+                go(RESTORE);
+            }
+        }));
+        list.addView(f);
+        gap(list, 12);
+
+        // memory and cache
         LinearLayout c2 = card();
         int p = Health.percent();
-        c2.addView(label("Память приложения: " + Health.mb(Health.usedBytes()) + " из " + Health.mb(Health.maxBytes()) + " МБ (" + p + "%)",
-                15, look.text, true));
+        c2.addView(label("Память: " + Health.mb(Health.usedBytes()) + " из " + Health.mb(Health.maxBytes()) + " МБ (" + p + "%)", 15, look.text, true));
         LinearLayout bar = new LinearLayout(a);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setBackground(look.box(look.chip, look.dp(4), false));
         int fill = Math.max(0, Math.min(100, p));
         View on = new View(a);
         on.setBackground(look.box(p >= 85 ? 0xFFE0523F : look.accent, look.dp(4), false));
-        bar.addView(on, new LinearLayout.LayoutParams(0, look.dp(8), fill));
-        bar.addView(new View(a), new LinearLayout.LayoutParams(0, look.dp(8), 100 - fill));
-        c2.addView(bar, lp(ViewGroup.LayoutParams.MATCH_PARENT, look.dp(8), 0, look.dp(8), 0, look.dp(6)));
-        List<Health.Exit> ex = owner.health().exits(1);
-        if (ex.isEmpty()) {
-            c2.addView(label("История закрытий приложения: нет данных (нужен Android 11+).", 13, look.sub, false));
-        } else {
-            Health.Exit e = ex.get(0);
-            c2.addView(label("Последнее закрытие: " + Health.when(e.time) + ", " + Health.reasonName(e.reason) + ".", 13, look.sub, false));
-        }
-        if (p >= 80) {
+        bar.addView(on, new LinearLayout.LayoutParams(0, look.dp(8), Math.max(1, fill)));
+        bar.addView(new View(a), new LinearLayout.LayoutParams(0, look.dp(8), Math.max(1, 100 - fill)));
+        c2.addView(bar, lp(ViewGroup.LayoutParams.MATCH_PARENT, look.dp(8), 0, look.dp(8), 0, look.dp(8)));
+        cacheLine = label(cacheBytes >= 0 ? cacheText() : "Кэш: считаю…", 13, look.sub, false);
+        c2.addView(cacheLine);
+        int crashes = owner.health().crashesSince(24);
+        if (crashes >= 2) {
+            c2.addView(label("За сутки приложение закрылось аварийно " + crashes + " р. Что помогает чаще всего: очистить кэш, оставить только нужные плагины, "
+                    + "перезапустить телефон. Отчёт для форума поможет автору найти причину.", 13, look.accent, false),
+                    lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(6), 0, 0));
+        } else if (p >= 80) {
             c2.addView(label("Память почти заполнена: из-за этого бывают лаги и вылеты. Копия настроек сохранится заранее.", 13, look.accent, false),
-                    lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(4), 0, 0));
+                    lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(6), 0, 0));
         }
+        Flow mf = new Flow(a, look.dp(8), look.dp(8));
+        mf.addView(button("Освободить память", false, new Runnable() {
+            @Override
+            public void run() {
+                owner.job("освободить память", new SafeNet.Job() {
+                    @Override
+                    public String run() throws Exception {
+                        return owner.reliefNow();
+                    }
+                }, refreshMain());
+            }
+        }));
+        mf.addView(button("Очистить кэш", false, new Runnable() {
+            @Override
+            public void run() {
+                cacheBytes = -1;
+                owner.job("очистить кэш", new SafeNet.Job() {
+                    @Override
+                    public String run() throws Exception {
+                        return owner.cleanNow();
+                    }
+                }, refreshMain());
+            }
+        }));
+        c2.addView(mf, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(10), 0, 0));
         list.addView(c2);
         gap(list, 12);
+        if (cacheBytes < 0) measureCache();
 
-        Flow f = new Flow(a, look.dp(8), look.dp(8));
-        f.addView(button("Сохранить сейчас", true, new Runnable() {
+        row(list, "⇄", "Файл и обмен", "Файл в «Загрузках», текст, перенос на другой телефон", new Runnable() {
             @Override
             public void run() {
-                saveNow();
+                go(SHARE);
             }
-        }));
-        f.addView(button("Восстановить", owner.isDamaged(), new Runnable() {
-            @Override
-            public void run() {
-                go(RESTORE);
-            }
-        }));
-        f.addView(button("Закрепить последнюю", false, new Runnable() {
-            @Override
-            public void run() {
-                pinLatest();
-            }
-        }));
-        f.addView(button("Файл в «Загрузки»", false, new Runnable() {
-            @Override
-            public void run() {
-                exportFile();
-            }
-        }));
-        f.addView(button("Из файла в «Загрузках»", false, new Runnable() {
-            @Override
-            public void run() {
-                askImport();
-            }
-        }));
-        f.addView(button("Что сохранять", false, new Runnable() {
+        });
+        row(list, "▤", "Что сохранять", "Файлы настроек и оформления margy t", new Runnable() {
             @Override
             public void run() {
                 go(FILES);
             }
-        }));
-        f.addView(button("Отчёт для форума", false, new Runnable() {
+        });
+        row(list, "✎", "Отчёт для форума", "Скопировать данные о памяти и закрытиях", new Runnable() {
             @Override
             public void run() {
-                copy("safenet-report", owner.health().report(backup));
+                copy("safenet-report", owner.health().report(backup, store));
                 owner.toast("Отчёт скопирован. Вставь его в ветку «Обсуждение плагинов».");
             }
-        }));
-        list.addView(f);
-        gap(list, 10);
-        list.addView(label("Логины, пароли и токены никуда не копируются. Плагин не заменяет исправление ошибок в margy t: он только страхует твои настройки.",
-                12, look.sub, false));
+        });
+        gap(list, 4);
+        list.addView(label("Логины, пароли и токены никуда не копируются. SafeNet не чинит ошибки внутри margy t или TikTok: он бережёт твои настройки "
+                + "и снимает нагрузку с памяти.", 12, look.sub, false));
         return col;
+    }
+
+    private String cacheText() {
+        String s = "Кэш: " + (cacheBytes / (1024L * 1024L)) + " МБ";
+        long free = Cleaner.freeSpace(a);
+        if (free >= 0) s += " · свободно на телефоне: " + (free / (1024L * 1024L * 1024L)) + " ГБ";
+        return s;
+    }
+
+    private void measureCache() {
+        owner.job("кэш", new SafeNet.Job() {
+            @Override
+            public String run() throws Exception {
+                cacheBytes = Cleaner.size(a);
+                return null;
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                TextView t = cacheLine;
+                if (t != null && isShowing() && page == MAIN && cacheBytes >= 0) t.setText(cacheText());
+            }
+        });
     }
 
     private void saveNow() {
@@ -374,7 +510,7 @@ final class Panel {
                 if (backup.targets().isEmpty()) return "Нечего сохранять: файлы margy t не найдены";
                 Backup.Info in = backup.save(false);
                 if (in == null) return "Без изменений: свежая копия уже есть";
-                return "Копия сохранена: " + plural(in.keys, "настройка", "настройки", "настроек");
+                return "Копия сохранена: " + plural(in.keys, "значение", "значения", "значений");
             }
         }, refreshMain());
     }
@@ -390,7 +526,7 @@ final class Panel {
                 backup.pin(in);
                 return "Закреплена копия от " + stamp(in.time) + ". Она не удалится сама.";
             }
-        }, refreshMain());
+        }, null);
     }
 
     private void exportFile() {
@@ -402,7 +538,7 @@ final class Panel {
                 backup.exportNow();
                 return "Файл сохранён: Загрузки / MargyT-Safe / margyt-safe-latest.json";
             }
-        }, null);
+        }, refreshAny());
     }
 
     private void askImport() {
@@ -415,13 +551,14 @@ final class Panel {
                     public String run() throws Exception {
                         JSONObject snap = backup.importLatest();
                         if (snap == null) {
-                            return "В «Загрузках» нет файла margyt-safe-latest.json (файлы от прошлой установки приложение не видит)";
+                            return "В «Загрузках» нет файла margyt-safe-latest.json. Файлы от прошлой установки приложение не видит: тогда используй текст.";
                         }
                         int n = backup.restore(snap);
                         if (n == 0) return "Из файла ничего не подошло";
-                        return "Восстановлено: " + plural(n, "настройка", "настройки", "настроек") + ". Перезапусти TikTok.";
+                        owner.clearDamage();
+                        return "Восстановлено: " + plural(n, "значение", "значения", "значений") + ". Перезапусти TikTok.";
                     }
-                }, refreshMain());
+                }, refreshAny());
                 return true;
             }
         });
@@ -434,6 +571,132 @@ final class Panel {
                 if (isShowing() && page == MAIN) rerender();
             }
         };
+    }
+
+    private Runnable refreshAny() {
+        return new Runnable() {
+            @Override
+            public void run() {
+                if (isShowing()) rerender();
+            }
+        };
+    }
+
+    // ---- file and exchange -------------------------------------------------
+
+    private View buildShare() {
+        LinearLayout col = page("Файл и обмен", "Назад");
+        LinearLayout list = body(col);
+        String when = store.fileTime() > 0 ? "Обновлён " + Health.when(store.fileTime()) : "Загрузки / MargyT-Safe / margyt-safe-latest.json";
+        row(list, "⬇", "Сохранить файл в «Загрузки»", when, new Runnable() {
+            @Override
+            public void run() {
+                exportFile();
+            }
+        });
+        row(list, "⬆", "Восстановить из файла", "Берёт файл из «Загрузок»", new Runnable() {
+            @Override
+            public void run() {
+                askImport();
+            }
+        });
+        row(list, "⧉", "Скопировать как текст", "Настройки одним куском текста, без картинок", new Runnable() {
+            @Override
+            public void run() {
+                textJob(false);
+            }
+        });
+        row(list, "➚", "Поделиться текстом", "Отправить себе в Telegram или заметки", new Runnable() {
+            @Override
+            public void run() {
+                textJob(true);
+            }
+        });
+        row(list, "⎘", "Вставить из буфера", "Восстановить из скопированного текста", new Runnable() {
+            @Override
+            public void run() {
+                askPaste();
+            }
+        });
+        row(list, "📌", "Закрепить последнюю копию", "Закреплённая копия не удаляется сама", new Runnable() {
+            @Override
+            public void run() {
+                pinLatest();
+            }
+        });
+        gap(list, 4);
+        list.addView(label("Если переустановишь TikTok или плагин, файл из «Загрузок» от прошлой установки Android прячет от приложения. "
+                + "Текст работает всегда: скопируй его заранее, сохрани в заметки или Telegram, потом вставь и восстанови.", 12, look.sub, false));
+        return col;
+    }
+
+    private void textJob(final boolean share) {
+        owner.job("текст", new SafeNet.Job() {
+            @Override
+            public String run() throws Exception {
+                pendingText = backup.asText();
+                return null;
+            }
+        }, new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (pendingText.length() == 0) {
+                        owner.toast("Нечего сохранять: файлы margy t не найдены");
+                        return;
+                    }
+                    String t = pendingText;
+                    pendingText = "";
+                    if (share) {
+                        Intent i = new Intent(Intent.ACTION_SEND);
+                        i.setType("text/plain");
+                        i.putExtra(Intent.EXTRA_TEXT, t);
+                        a.startActivity(Intent.createChooser(i, "Копия настроек margy t"));
+                    } else {
+                        copy("margyt-safe", t);
+                        owner.toast("Скопировано (" + (t.length() / 1024 + 1) + " КБ). Сохрани в заметки или отправь себе.");
+                    }
+                } catch (Throwable e) {
+                    SafeNet.fail("textJob", e);
+                    owner.toast("Текст слишком большой, используй файл");
+                }
+            }
+        });
+    }
+
+    private void askPaste() {
+        TextView msg = label("Копия из буфера обмена заменит такие же значения в margy t. После этого перезапусти TikTok.", 14, look.text, false);
+        modal("Восстановить из буфера?", msg, "Восстановить", new Ok() {
+            @Override
+            public boolean run() {
+                String text = "";
+                try {
+                    ClipboardManager cm = (ClipboardManager) a.getSystemService(Context.CLIPBOARD_SERVICE);
+                    ClipData d = cm == null ? null : cm.getPrimaryClip();
+                    if (d != null && d.getItemCount() > 0 && d.getItemAt(0).getText() != null) text = d.getItemAt(0).getText().toString();
+                } catch (Throwable t) {
+                    SafeNet.fail("paste", t);
+                }
+                final String raw = text;
+                owner.job("из буфера", new SafeNet.Job() {
+                    @Override
+                    public String run() throws Exception {
+                        if (raw.trim().length() == 0) return "Буфер пуст. Сначала скопируй текст копии.";
+                        JSONObject snap;
+                        try {
+                            snap = Backup.decode(raw);
+                        } catch (Exception e) {
+                            return "В буфере не копия SafeNet или она повреждена";
+                        }
+                        int n = backup.restore(snap);
+                        if (n == 0) return "Из текста ничего не подошло";
+                        owner.clearDamage();
+                        return "Восстановлено: " + plural(n, "значение", "значения", "значений") + ". Перезапусти TikTok.";
+                    }
+                }, refreshAny());
+                return true;
+            }
+        });
     }
 
     // ---- restore list ------------------------------------------------------
@@ -452,7 +715,7 @@ final class Panel {
             final Backup.Info in = all.get(i);
             LinearLayout row = card();
             row.setClickable(true);
-            row.addView(label((in.pinned ? "📌 " : "") + Health.when(in.time), 15, look.accent, true));
+            row.addView(label((in.pinned ? "📌 " : "") + Health.when(in.time) + (backup.isBad(in) ? "  ⚠ повреждена" : ""), 15, look.accent, true));
             row.addView(label(stamp(in.time) + " · " + plural(in.files, "файл", "файла", "файлов") + " · "
                     + plural(in.keys, "настройка", "настройки", "настроек"), 13, look.text, false));
             row.setOnClickListener(SafeNet.click(new Runnable() {
@@ -488,7 +751,13 @@ final class Panel {
         owner.job("восстановление", new SafeNet.Job() {
             @Override
             public String run() throws Exception {
-                int n = backup.restore(backup.load(in));
+                JSONObject snap;
+                try {
+                    snap = backup.load(in);
+                } catch (Exception e) {
+                    return "Эта копия повреждена и пропущена. Выбери другую.";
+                }
+                int n = backup.restore(snap);
                 if (n == 0) return "Из копии ничего не подошло";
                 owner.clearDamage();
                 return "Восстановлено: " + plural(n, "настройка", "настройки", "настроек") + ". Перезапусти TikTok, чтобы всё применилось.";
@@ -589,6 +858,7 @@ final class Panel {
                     @Override
                     public void run() {
                         store.toggleExtra(name);
+                        owner.rewatch();
                         fillFiles();
                     }
                 }));
@@ -609,14 +879,62 @@ final class Panel {
         LinearLayout col = page("Настройки", "Готово");
         LinearLayout list = body(col);
 
-        section(list, "Автокопии");
-        list.addView(pills(new String[]{"Включены", "Выключены"}, store.autoBackup() ? 0 : 1, new Pick() {
+        section(list, "Защита настроек");
+        toggle(list, "⟳", "Автокопии", "Раз в несколько минут и при выходе", store.autoBackup(), new Flag() {
             @Override
-            public void on(int i) {
-                store.setAutoBackup(i == 0);
-                rerender();
+            public void set(boolean v) {
+                store.setAutoBackup(v);
             }
-        }));
+        });
+        toggle(list, "✦", "Копия при изменении", "Через несколько секунд после правки настроек", store.watch(), new Flag() {
+            @Override
+            public void set(boolean v) {
+                store.setWatch(v);
+                if (v) owner.rewatch();
+            }
+        });
+        toggle(list, "▣", "Картинки и файлы оформления", "Фоны, json и картинки из папок margy t", store.blobs(), new Flag() {
+            @Override
+            public void set(boolean v) {
+                store.setBlobs(v);
+            }
+        });
+        toggle(list, "◐", "Внешний вид TikTok", "Тема, тёмный режим, AMOLED и подобные простые настройки самого TikTok. Аккаунт, ID и пароли не копируются", store.ui(), new Flag() {
+            @Override
+            public void set(boolean v) {
+                store.setUi(v);
+            }
+        });
+        toggle(list, "⬇", "Файл в «Загрузках» сам", "Обновляется после изменений, не чаще раза в 10 минут", store.autoFile(), new Flag() {
+            @Override
+            public void set(boolean v) {
+                store.setAutoFile(v);
+            }
+        });
+        section(list, "Лёгкость и стабильность");
+        toggle(list, "⚡", "Освобождать память сам", "При заполнении от 85%: просит приложение сбросить кэши", store.relief(), new Flag() {
+            @Override
+            public void set(boolean v) {
+                store.setRelief(v);
+            }
+        });
+        toggle(list, "⌫", "Чистить старый кэш", "При запуске, если кэш больше 400 МБ. Свежие файлы не трогаю", store.cacheAuto(), new Flag() {
+            @Override
+            public void set(boolean v) {
+                store.setCacheAuto(v);
+            }
+        });
+        toggle(list, "⛨", "Защита фоновых потоков (опыт)", "Ошибка в фоновом потоке больше не роняет приложение целиком. Ошибки главного потока не трогаю", store.threadGuard(), new Flag() {
+            @Override
+            public void set(boolean v) {
+                store.setThreadGuard(v);
+            }
+        });
+        if (store.reliefCount() > 0) {
+            list.addView(label("Облегчений памяти: " + store.reliefCount() + (store.reliefTime() > 0 ? ", последнее " + Health.when(store.reliefTime()) : ""),
+                    12, look.sub, false));
+        }
+
         section(list, "Кнопка 🛡");
         list.addView(pills(new String[]{"На экранах настроек", "Везде", "Скрыта"}, store.show(), new Pick() {
             @Override
@@ -625,10 +943,18 @@ final class Panel {
                 rerender();
             }
         }));
-        list.addView(label("Если кнопка скрыта, окно откроется само только когда настройки пропадут.", 12, look.sub, false),
-                lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(6), 0, 0));
+        list.addView(label("Кнопку можно перетащить пальцем, она прилипает к краю и через пару секунд становится полупрозрачной. "
+                + "Если кнопка скрыта, окно откроется само, когда настройки пропадут.", 12, look.sub, false),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, look.dp(6), 0, look.dp(6)));
+        list.addView(button("Вернуть кнопку на место", false, new Runnable() {
+            @Override
+            public void run() {
+                store.resetHandle();
+                owner.toast("Кнопка вернётся на место при следующем открытии экрана");
+            }
+        }));
 
-        section(list, "Стиль");
+        section(list, "Оформление окна");
         list.addView(pills(new String[]{"Авто", "Material 3", "Liquid Glass", "Fluent"}, store.style(), new Pick() {
             @Override
             public void on(int i) {

@@ -136,6 +136,17 @@ final class Health {
         return out;
     }
 
+    /** How many earlier exits in the last `hours` hours look like a crash (needs Android 11+). */
+    int crashesSince(int hours) {
+        long from = System.currentTimeMillis() - hours * 3600L * 1000L;
+        int n = 0;
+        List<Exit> ex = exits(20);
+        for (int i = 0; i < ex.size(); i++) {
+            if (ex.get(i).time >= from && ex.get(i).crashLike()) n++;
+        }
+        return n;
+    }
+
     static String reasonName(int r) {
         switch (r) {
             case 1: return "выход самого приложения";
@@ -169,7 +180,7 @@ final class Health {
 
     // ---- the report --------------------------------------------------------
 
-    String report(Backup backup) {
+    String report(Backup backup, Store store) {
         StringBuilder sb = new StringBuilder();
         SimpleDateFormat f = new SimpleDateFormat("dd.MM HH:mm:ss", Locale.ROOT);
         sb.append("Отчёт SafeNet ").append(SafeNet.VERSION).append('\n');
@@ -196,6 +207,10 @@ final class Health {
             sb.append('\n');
         }
 
+        String crashes = CrashLog.tail(file.getParentFile(), 40);
+        sb.append("\nЗаписи о падениях (что поймал SafeNet):\n");
+        sb.append(crashes.length() == 0 ? "нет\n" : crashes);
+
         sb.append("\nПамять перед прошлым закрытием (время, занято МБ из потолка):\n");
         appendTail(sb, before, f, 12);
         sb.append("\nПамять в этом запуске:\n");
@@ -203,7 +218,14 @@ final class Health {
             appendTail(sb, now, f, 12);
         }
         if (backup != null) {
-            sb.append("\nКопий настроек: ").append(backup.list().size()).append('\n');
+            sb.append("\nКопий настроек: ").append(backup.list().size());
+            sb.append(", защищено файлов настроек: ").append(backup.targets().size());
+            sb.append(", файлов оформления: ").append(backup.blobFiles().size()).append('\n');
+        }
+        if (store != null) {
+            sb.append("Облегчений памяти за всё время: ").append(store.reliefCount());
+            if (store.reliefTime() > 0) sb.append(" (последнее ").append(when(store.reliefTime())).append(')');
+            sb.append('\n');
         }
         return sb.toString();
     }

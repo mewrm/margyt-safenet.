@@ -1,12 +1,14 @@
 package cat.mewrm.safe;
 
 import android.app.Activity;
+import android.app.Application;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -39,14 +41,22 @@ import java.util.concurrent.ThreadFactory;
  */
 public class SafeNet extends MargyPlugin {
 
-    static final String VERSION = "1.0.0";
+    static final String VERSION = "2.0.0";
     private static final String TAG = "SafeNet";
     private static final String HANDLE_TAG = "mewrm.safenet.handle";
 
     private static final long SAMPLE_MS = 20000L;
+    private static final long SAMPLE_FAST_MS = 8000L;
     private static final long AUTOSAVE_GAP_MS = 3L * 60L * 1000L;
+    private static final long CHANGE_DEBOUNCE_MS = 6000L;
+    private static final long CHANGE_GAP_MS = 90L * 1000L;
     private static final long CHECK_DELAY_MS = 8000L;
     private static final long EMERGENCY_GAP_MS = 60000L;
+    private static final long RELIEF_GAP_MS = 60000L;
+    private static final long EXPORT_GAP_MS = 10L * 60L * 1000L;
+    private static final long PROMPT_GAP_MS = 10L * 60L * 1000L;
+    private static final long DIM_MS = 2500L;
+    private static final float DIM_ALPHA = 0.45f;
 
     interface Job {
         String run() throws Exception;
@@ -67,7 +77,11 @@ public class SafeNet extends MargyPlugin {
     private int ticks;
     private long lastSave;
     private long lastEmergency;
+    private long lastRelief;
+    private long lastExportTry;
+    private long lastPrompt;
     private boolean checkedThisRun;
+    private boolean watching;
 
     /** Copies are only made after the start-up check, so a damaged state can never overwrite a good copy. */
     private volatile boolean checkDone;
@@ -75,6 +89,46 @@ public class SafeNet extends MargyPlugin {
     private volatile Backup.Info lostBackup;
     private volatile int lostMissing;
     private volatile int lostTotal;
+
+    private final Runnable dimmer = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                View h = handle;
+                if (h != null) h.setAlpha(DIM_ALPHA);
+            } catch (Throwable t) {
+                fail("dim", t);
+            }
+        }
+    };
+
+    /** Called on whatever thread changed a protected value: waits a few seconds, then makes a copy. */
+    private final Runnable changeRun = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                long left = CHANGE_GAP_MS - (System.currentTimeMillis() - lastSave);
+                if (left > 0) {
+                    main.postDelayed(this, left + 500L);
+                    return;
+                }
+                saveSoon("change", 0L);
+            } catch (Throwable t) {
+                fail("change", t);
+            }
+        }
+    };
+
+    private final Runnable onChange = new Runnable() {
+        @Override
+        public void run() {
+            Handler h = main;
+            Store st = store;
+            if (h == null || st == null || !st.watch()) return;
+            h.removeCallbacks(changeRun);
+            h.postDelayed(changeRun, CHANGE_DEBOUNCE_MS);
+        }
+    };
 
     private final Runnable sampler = new Runnable() {
         @Override
@@ -207,6 +261,7 @@ public class SafeNet extends MargyPlugin {
         store = new Store(app);
         backup = new Backup(app, store);
         health = new Health(app);
+        CrashLog.install(new java.io.File(app.getFilesDir(), "mewrm_safenet"), store, Looper.getMainLooper().getThread());
         main = new Handler(Looper.getMainLooper());
         io = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
@@ -285,12 +340,15 @@ public class SafeNet extends MargyPlugin {
                 }
             }, CHECK_DELAY_MS);
         } else if (damaged) {
-            promptLostSoon();
+            promptLostSoon(false);
         }
     }
 
     private void detach() {
-        if (main != null) main.removeCallbacks(sampler);
+        if (main != null) {
+            main.removeCallbacks(sampler);
+            main.removeCallbacks(dimmer);
+        }
         sampling = false;
         removeHandle();
         Panel p = panel;
@@ -318,34 +376,123 @@ public class SafeNet extends MargyPlugin {
     }
 
     private void showHandle() {
-        Activity a = host;
-        ViewGroup root = content;
+        final Activity a = host;
+        final ViewGroup root = content;
         if (a == null || root == null) return;
         removeHandle();
-        Look look = new Look(a, store);
-        int size = look.dp(40);
-        TextView b = new TextView(a);
+        final Look look = new Look(a, store);
+        final int size = look.dp(36);
+        final int edge = look.dp(4);
+        final int slop = look.dp(8);
+        final TextView b = new TextView(a);
         b.setText("🛡");
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         b.setGravity(Gravity.CENTER);
         b.setIncludeFontPadding(false);
         b.setTag(HANDLE_TAG);
         b.setClickable(true);
         b.setContentDescription("Страховка margy t");
-        b.setAlpha(0.92f);
-        b.setBackground(look.box(Look.alpha(look.accent, 0xE0), size / 2f, true));
-        b.setElevation(look.dp(4));
+        b.setBackground(look.box(Look.alpha(look.accent, 0xE6), size / 2f, true));
+        b.setElevation(look.dp(3));
         b.setOnClickListener(click(new Runnable() {
             @Override
             public void run() {
                 openPanel(Panel.MAIN);
             }
         }));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.BOTTOM | Gravity.END);
-        lp.rightMargin = look.dp(14);
-        lp.bottomMargin = look.dp(96);
+        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.START);
+        int rw = rootWidth(root);
+        int rh = rootHeight(root);
+        int px = store.handleX();
+        int py = store.handleY();
+        lp.leftMargin = px < 0 ? edge : edge + Math.round((rw - size - 2 * edge) * Math.min(1000, px) / 1000f);
+        lp.topMargin = py < 0 ? Math.round(rh * 0.72f) : Math.round((rh - size) * Math.min(1000, py) / 1000f);
+        lp.leftMargin = clamp(lp.leftMargin, 0, Math.max(0, rw - size));
+        lp.topMargin = clamp(lp.topMargin, 0, Math.max(0, rh - size));
+        b.setOnTouchListener(new View.OnTouchListener() {
+            private float downX;
+            private float downY;
+            private int startL;
+            private int startT;
+            private boolean dragging;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                try {
+                    int w = rootWidth(root);
+                    int h = rootHeight(root);
+                    switch (e.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            downX = e.getRawX();
+                            downY = e.getRawY();
+                            startL = lp.leftMargin;
+                            startT = lp.topMargin;
+                            dragging = false;
+                            main.removeCallbacks(dimmer);
+                            v.setAlpha(1f);
+                            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
+                            return true;
+                        case MotionEvent.ACTION_MOVE: {
+                            float dx = e.getRawX() - downX;
+                            float dy = e.getRawY() - downY;
+                            if (!dragging && (Math.abs(dx) > slop || Math.abs(dy) > slop)) dragging = true;
+                            if (dragging) {
+                                lp.leftMargin = clamp(Math.round(startL + dx), 0, Math.max(0, w - size));
+                                lp.topMargin = clamp(Math.round(startT + dy), 0, Math.max(0, h - size));
+                                v.setLayoutParams(lp);
+                            }
+                            return true;
+                        }
+                        case MotionEvent.ACTION_UP:
+                            if (dragging) {
+                                boolean left = lp.leftMargin + size / 2 < w / 2;
+                                lp.leftMargin = left ? edge : Math.max(0, w - size - edge);
+                                v.setLayoutParams(lp);
+                                int span = Math.max(1, w - size - 2 * edge);
+                                int fx = left ? 0 : 1000;
+                                int fy = Math.round(1000f * lp.topMargin / Math.max(1, h - size));
+                                store.setHandle(fx, clamp(fy, 0, 1000));
+                                if (span < 0) store.resetHandle();
+                            } else {
+                                v.performClick();
+                            }
+                            scheduleDim();
+                            return true;
+                        case MotionEvent.ACTION_CANCEL:
+                            scheduleDim();
+                            return true;
+                        default:
+                            return true;
+                    }
+                } catch (Throwable t) {
+                    fail("handle touch", t);
+                    return true;
+                }
+            }
+        });
         handle = b;
         root.addView(b, lp);
+        scheduleDim();
+    }
+
+    private void scheduleDim() {
+        if (main == null) return;
+        main.removeCallbacks(dimmer);
+        main.postDelayed(dimmer, DIM_MS);
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    private int rootWidth(ViewGroup root) {
+        int w = root.getWidth();
+        return w > 0 ? w : host.getResources().getDisplayMetrics().widthPixels;
+    }
+
+    private int rootHeight(ViewGroup root) {
+        int h = root.getHeight();
+        return h > 0 ? h : host.getResources().getDisplayMetrics().heightPixels;
     }
 
     private void removeHandle() {
@@ -369,7 +516,7 @@ public class SafeNet extends MargyPlugin {
         p.show();
     }
 
-    // ---- sampling and copies -----------------------------------------------
+    // ---- sampling, relief and copies ---------------------------------------
 
     private void tick() {
         if (host == null || health == null) return;
@@ -381,9 +528,62 @@ public class SafeNet extends MargyPlugin {
             lastEmergency = now;
             saveSoon("memory " + p + "%", 0L);
         }
+        if (p >= 85 && store.relief() && now - lastRelief > RELIEF_GAP_MS) {
+            lastRelief = now;
+            relieve(p >= 93 ? 15 : 10);
+        }
         if (urgent || ticks % 3 == 0) flushHealth();
         sampling = true;
-        main.postDelayed(sampler, SAMPLE_MS);
+        main.postDelayed(sampler, p >= 80 ? SAMPLE_FAST_MS : SAMPLE_MS);
+    }
+
+    /**
+     * Asks the app to let go of caches the way the system does when memory is low (ComponentCallbacks2.onTrimMemory),
+     * then runs the garbage collector. Must be called on the main thread. Safe to call: it frees only what the app
+     * itself is ready to give up.
+     */
+    private void trim(int level) {
+        try {
+            if (app instanceof Application) ((Application) app).onTrimMemory(level);
+        } catch (Throwable t) {
+            fail("onTrimMemory", t);
+        }
+    }
+
+    private void relieve(int level) {
+        trim(level);
+        if (io == null) return;
+        io.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(600L);
+                    Runtime.getRuntime().gc();
+                    store.addRelief();
+                } catch (Throwable t) {
+                    fail("relief", t);
+                }
+            }
+        });
+    }
+
+    /** The button "free memory": returns a message with the reading before and after. Runs on the background thread. */
+    String reliefNow() throws Exception {
+        final long before = Health.usedBytes();
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                trim(15);
+            }
+        });
+        Thread.sleep(900L);
+        Runtime.getRuntime().gc();
+        Thread.sleep(300L);
+        long after = Health.usedBytes();
+        store.addRelief();
+        long freed = Health.mb(before) - Health.mb(after);
+        if (freed >= 1) return "Освобождено примерно " + freed + " МБ: было " + Health.mb(before) + ", стало " + Health.mb(after) + " МБ";
+        return "Почти ничего не освободилось: приложение держит " + Health.mb(after) + " МБ. Если лаги остаются, перезапусти TikTok.";
     }
 
     private void flushHealth() {
@@ -397,6 +597,29 @@ public class SafeNet extends MargyPlugin {
         });
     }
 
+    /** Clears old cache files; returns a message. Runs on the background thread. */
+    String cleanNow() {
+        long before = Cleaner.size(app);
+        long freed = Cleaner.clean(app, Cleaner.QUARTER, 0L);
+        if (freed < 1024L * 1024L) return "Кэш уже чистый: " + (before / (1024L * 1024L)) + " МБ, свежие файлы не трогаю";
+        return "Очищено " + (freed / (1024L * 1024L)) + " МБ кэша. Он вернётся сам, это нормально.";
+    }
+
+    /** Starts watching the protected files for changes (again, after the list of files changed). */
+    void rewatch() {
+        if (io == null || backup == null) return;
+        io.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    backup.watch(onChange);
+                } catch (Throwable t) {
+                    fail("rewatch", t);
+                }
+            }
+        });
+    }
+
     /** Makes a copy on the background thread, unless one was made recently or the settings look damaged. */
     private void saveSoon(final String why, long minGap) {
         if (store == null || backup == null || io == null) return;
@@ -404,21 +627,63 @@ public class SafeNet extends MargyPlugin {
         long now = System.currentTimeMillis();
         if (now - lastSave < minGap) return;
         lastSave = now;
+        final boolean emergency = why.startsWith("memory");
         io.execute(new Runnable() {
             @Override
             public void run() {
-                try {
-                    backup.save(false);
-                } catch (Throwable t) {
-                    fail("autosave " + why, t);
-                }
+                runSave(why, emergency);
             }
         });
     }
 
+    /** On the background thread: first checks that nothing has been lost, then saves. */
+    private void runSave(String why, boolean emergency) {
+        try {
+            if (damaged) return;
+            Backup.Info[] which = new Backup.Info[1];
+            Backup.Index x = backup.newestIndex(which);
+            if (x != null && which[0] != null && !which[0].name.equals(store.snoozedBackup())) {
+                Backup.Check c = backup.check(x);
+                if (Backup.lossy(c)) {
+                    markDamaged(which[0], c);
+                    return;
+                }
+            }
+            Backup.Info in = backup.save(false, !emergency && Health.percent() < 90);
+            if (in != null) maybeExport();
+        } catch (Throwable t) {
+            fail("autosave " + why, t);
+        }
+    }
+
+    private void maybeExport() {
+        long now = System.currentTimeMillis();
+        if (!store.autoFile() || !backup.exportSupported()) return;
+        if (now - store.fileTime() < EXPORT_GAP_MS || now - lastExportTry < EXPORT_GAP_MS) return;
+        lastExportTry = now;
+        try {
+            backup.exportNow();
+        } catch (Throwable t) {
+            fail("autoexport", t);
+        }
+    }
+
     // ---- lost settings -----------------------------------------------------
 
-    /** Compares the newest copy with the app's settings now. Runs once per launch, a few seconds after the app is up. */
+    private void markDamaged(Backup.Info in, Backup.Check c) {
+        lostBackup = in;
+        lostMissing = c.missing;
+        lostTotal = c.total;
+        damaged = true;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                promptLostSoon(false);
+            }
+        });
+    }
+
+    /** Compares the newest good copy with the app's settings now. Runs once per launch, a few seconds after the app is up. */
     private void startupCheck() {
         if (backup == null || io == null || !store.autoBackup()) {
             checkDone = true;
@@ -428,39 +693,39 @@ public class SafeNet extends MargyPlugin {
             @Override
             public void run() {
                 try {
-                    List<Backup.Info> all = backup.list();
-                    if (all.isEmpty()) return;
-                    Backup.Info newest = all.get(0);
-                    if (newest.keys < 5) return;
-                    if (newest.name.equals(store.snoozedBackup())) return;
-                    JSONObject snap = backup.load(newest);
-                    Backup.Check c = backup.check(snap);
-                    if (c.total >= 5 && c.missing >= 3 && c.missing * 100 >= c.total * 25) {
-                        lostBackup = newest;
-                        lostMissing = c.missing;
-                        lostTotal = c.total;
-                        damaged = true;
-                        main.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                promptLostSoon();
-                            }
-                        });
+                    Backup.Info[] which = new Backup.Info[1];
+                    Backup.Index x = backup.newestIndex(which);
+                    if (x != null && which[0] != null && !which[0].name.equals(store.snoozedBackup())) {
+                        Backup.Check c = backup.check(x);
+                        if (Backup.lossy(c)) markDamaged(which[0], c);
                     }
                 } catch (Throwable t) {
                     fail("check", t);
                 } finally {
                     checkDone = true;
                 }
+                backup.watch(onChange);
+                watching = true;
+                saveSoon("start", 0L);
+                try {
+                    if (store.cacheAuto() && Cleaner.size(app) > Cleaner.AUTO_LIMIT) {
+                        Cleaner.clean(app, Cleaner.DAY, Cleaner.AUTO_TARGET);
+                    }
+                } catch (Throwable t) {
+                    fail("auto clean", t);
+                }
             }
         });
     }
 
-    private void promptLostSoon() {
+    private void promptLostSoon(boolean force) {
         Activity a = host;
         Backup.Info in = lostBackup;
         if (a == null || a.isFinishing() || in == null) return;
         if (panel != null && panel.isShowing()) return;
+        long now = System.currentTimeMillis();
+        if (!force && lastPrompt != 0 && now - lastPrompt < PROMPT_GAP_MS) return;
+        lastPrompt = now;
         Panel p = new Panel(a, this, Panel.LOST);
         p.setLost(in, lostMissing, lostTotal);
         panel = p;
