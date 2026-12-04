@@ -1,0 +1,37 @@
+name: Build plugin
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build .mtp
+        run: python3 build.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: safenet
+          path: dist/*.mtp
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/*.mtp \
+            --title "SafeNet 2.0.0 / Страховка (margy t)" \
+            --notes "SafeNet 2.0.0 for margy t 2.4.1: backups of settings, look files and TikTok appearance, restore after a crash, memory relief, cache cleaning. Install: Settings and privacy -> MargyT -> Plugins -> Install a plugin."
