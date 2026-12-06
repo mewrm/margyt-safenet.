@@ -82,39 +82,49 @@ final class Look {
         onAccent = luminance(accent) > 0.45f ? 0xFF1A1110 : 0xFFFFFFFF;
 
         float dp = density;
+        float rf = s.round() == 0 ? 0.72f : (s.round() == 2 ? 1.3f : 1f);
+        int gl = s.glass();
         if (st == Store.STYLE_GLASS) {
             int base = mix(bg, accent, d ? 0.10f : 0.06f);
-            surface = alpha(base, d ? 0xC8 : 0xD8);
+            surface = tune(alpha(base, d ? 0xC8 : 0xD8), gl);
             card = d ? 0x2EFFFFFF : 0x99FFFFFF;
             chip = d ? 0x38FFFFFF : 0xB3FFFFFF;
             outline = d ? 0x50FFFFFF : 0xB0FFFFFF;
-            rSheet = 32 * dp;
-            rCard = 24 * dp;
-            rChip = 18 * dp;
-            rButton = 24 * dp;
+            rSheet = 32 * dp * rf;
+            rCard = 24 * dp * rf;
+            rChip = 18 * dp * rf;
+            rButton = 24 * dp * rf;
             hasStroke = true;
         } else if (st == Store.STYLE_FLUENT) {
             int base = mix(bg, d ? 0xFFFFFFFF : 0xFF000000, 0.04f);
-            surface = alpha(base, 0xF6);
+            surface = tune(alpha(base, 0xF6), gl);
             card = mix(base, text, 0.07f);
             chip = mix(base, text, 0.11f);
             outline = mix(base, text, 0.20f);
-            rSheet = 12 * dp;
-            rCard = 8 * dp;
-            rChip = 6 * dp;
-            rButton = 6 * dp;
+            rSheet = 12 * dp * rf;
+            rCard = 8 * dp * rf;
+            rChip = 6 * dp * rf;
+            rButton = 6 * dp * rf;
             hasStroke = true;
         } else {
-            surface = alpha(mix(bg, accent, d ? 0.09f : 0.06f), 0xF8);
+            surface = tune(alpha(mix(bg, accent, d ? 0.09f : 0.06f), 0xF8), gl);
             card = mix(bg, accent, d ? 0.15f : 0.11f);
             chip = mix(bg, accent, d ? 0.21f : 0.16f);
             outline = 0;
-            rSheet = 28 * dp;
-            rCard = 20 * dp;
-            rChip = 10 * dp;
-            rButton = 22 * dp;
+            rSheet = 28 * dp * rf;
+            rCard = 20 * dp * rf;
+            rChip = 10 * dp * rf;
+            rButton = 22 * dp * rf;
             hasStroke = false;
         }
+    }
+
+    /** Window transparency level: 0 = clearer, 1 = as designed, 2 = solid. */
+    private static int tune(int c, int level) {
+        int a = c >>> 24;
+        if (level == 0) a = Math.max(0x99, a * 80 / 100);
+        else if (level == 2) a = 0xFF;
+        return (c & 0x00FFFFFF) | (a << 24);
     }
 
     String styleName() {
