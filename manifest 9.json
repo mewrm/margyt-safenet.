@@ -1,0 +1,11 @@
+{
+  "id": "mewrm.safenet",
+  "name": "SafeNet nlane",
+  "name_ru": "Страховка nlane",
+  "version": "3.1.0",
+  "author": "mewrm",
+  "description": "SafeNet 3.1 «nlane»: safety net and stability layer for margy t. Automatic backups of settings, look files and the host app's appearance; three protection levels (memory relief, emergency copies, cache cleaning, optional background-thread guard); a smoothness and hang monitor that records where the app got stuck; an «nlane» label next to the margy t version; more window look options (corners, transparency, button size). Backups are grouped (look, coins and tasks, gifts, fonts and badges, music, other plugins) and tolerate newer margy t versions. Works with Creator Kit: backs up its settings, names it in the report when it is on a stuck stack, asks it to go light when the app lags. Works with margy t 2.4.1 and 2.5.x.",
+  "description_ru": "SafeNet 3.1 «nlane»: страховка и слой стабильности для margy t. Автокопии настроек, оформления и внешнего вида TikTok; три уровня защиты (разгрузка памяти, аварийные копии, чистка кэша, защита фоновых потоков); монитор плавности и зависаний с записью, где приложение застряло; метка «nlane» рядом с версией margy t; больше настроек вида окна (скругление, прозрачность, размер кнопки). Копии делятся на группы (оформление, коины и задания, подарки, шрифты и значки, музыка, плагины) и переживают обновления margy t. Дружит с Creator Kit: копирует его настройки, называет его в отчёте при зависаниях и просит работать в лёгком режиме, когда приложение тормозит. Для margy t 2.4.1 и 2.5.x.",
+  "entry": "cat.mewrm.safe.SafeNet",
+  "min_api": 1
+}

@@ -38,7 +38,7 @@ final class Margy {
 
     /** A short text for the developer: which margy t preference files exist and what is in them. */
     static String dump(Context c) {
-        StringBuilder sb = new StringBuilder("Creator Kit 2.0, данные margy t\n");
+        StringBuilder sb = new StringBuilder("SafeNet, данные margy t\n");
         try {
             new Margy().scan(c, sb);
         } catch (Throwable t) {
