@@ -1,0 +1,11 @@
+{
+  "id": "mewrm.creatorkit",
+  "name": "Creator Kit",
+  "name_ru": "Набор креатора",
+  "version": "3.0.0",
+  "author": "mewrm",
+  "description": "Hashtag cheat sheet for creators: 650+ hashtags in 32 groups, search, favourites, one-tap picks, own sets. The # button shows only while you write the description of a video (not in chats, comments or search), so the app is not loaded. Follows your margy t style, works with SafeNet (light mode, backups, error notes). Works with margy t 2.4.1 and 2.5.x.",
+  "description_ru": "Шпаргалка хештегов для креаторов: больше 650 хештегов в 32 группах, поиск, избранное, быстрый подбор, свои наборы. Кнопка # появляется только когда пишешь описание к видео (не в чатах, комментариях и поиске), поэтому приложение не нагружается. Подстраивается под стиль margy t, дружит с SafeNet (лёгкий режим, копии, записи об ошибках). Для margy t 2.4.1 и 2.5.x.",
+  "entry": "cat.mewrm.creatorkit.CreatorKit",
+  "min_api": 1
+}
